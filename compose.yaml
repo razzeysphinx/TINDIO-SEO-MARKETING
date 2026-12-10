@@ -1,0 +1,17 @@
+services:
+  api:
+    build: .
+    environment:
+      MARKETING_WORKSPACE_TOKENS: ${MARKETING_WORKSPACE_TOKENS:?Set workspace tokens}
+    volumes: [data:/data]
+    ports: ['127.0.0.1:8000:8000']
+  worker:
+    build: .
+    command: [python, -m, marketing_os.queue_worker]
+    volumes: [data:/data]
+  dashboard:
+    build: ./dashboard
+    ports: ['127.0.0.1:3000:3000']
+    depends_on: [api]
+volumes:
+  data:
