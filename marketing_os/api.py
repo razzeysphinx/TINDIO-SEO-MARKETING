@@ -53,6 +53,12 @@ def connect(path):
     CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, payload TEXT, status TEXT DEFAULT 'queued', result TEXT, created REAL, due REAL, interval_seconds INTEGER);
     CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, job_id INTEGER, event TEXT, created REAL);
     """)
+    db.execute('BEGIN IMMEDIATE')
+    cols={r[1] for r in db.execute('PRAGMA table_info(jobs)')}
+    for name,kind in [('attempts','INTEGER DEFAULT 0'),('lease','REAL'),('owner','TEXT')]:
+        if name not in cols:
+            db.execute('ALTER TABLE jobs ADD COLUMN '+name+' '+kind)
+    db.commit()
     return db
 
 class Job(BaseModel):
