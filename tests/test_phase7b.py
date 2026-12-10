@@ -16,7 +16,7 @@ class IntegrationTests(unittest.TestCase):
             provision(identity,"analyst","long-password-1234","alpha","analyst")
             provision(identity,"viewer","long-password-1234","alpha","viewer")
             seed="https://example.com/"
-            with patch.dict(os.environ,{"MARKETING_DATA_DIR":tmp,"MARKETING_IDENTITY_DB":str(identity),"MARKETING_ALLOWED_SEEDS":'["https://example.com/"]',"MARKETING_AI_PROVIDER":"disabled"}):
+            with patch.dict(os.environ,{"MARKETING_DATA_DIR":tmp,"MARKETING_IDENTITY_DB":str(identity),"MARKETING_ALLOWED_SEEDS":'["https://example.com/"]',"MARKETING_AI_PROVIDER":"disabled","MARKETING_ALLOW_BASIC":"1"}):
                 c=TestClient(app)
                 a=("analyst","long-password-1234")
                 v=("viewer","long-password-1234")
