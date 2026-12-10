@@ -7,14 +7,28 @@ import time
 from pathlib import Path
 from contextlib import closing
 from fastapi import FastAPI, Depends, HTTPException
-from fastapi.security import HTTPBearer
+from fastapi.security import HTTPBearer, HTTPBasic
+from .identity import authenticate
+from .crawler import validate
+from fastapi import Request
 from pydantic import BaseModel, Field
 from .business import validate_profile
 
 app = FastAPI(title="TINDIO Marketing OS")
-auth = HTTPBearer()
+auth = HTTPBearer(auto_error=False)
+basic = HTTPBasic(auto_error=False)
 
-def workspace(credentials=Depends(auth)):
+def workspace(request:Request, credentials=Depends(auth), individual=Depends(basic)):
+    identity_db=os.getenv('MARKETING_IDENTITY_DB')
+    if identity_db:
+        permission='read' if request.method=='GET' else ('review' if request.url.path.startswith('/approvals/') else 'enqueue')
+        name=authenticate(identity_db,individual.username,individual.password,permission) if individual else None
+        if not name:
+            raise HTTPException(401,'Invalid credentials or permission')
+        request.state.reviewer=individual.username
+        return Path(os.environ.get('MARKETING_DATA_DIR','data'))/(name+'.sqlite3')
+    if credentials is None:
+        raise HTTPException(401,'Credentials required')
     # Provision tokens out of band; one token maps to exactly one workspace.
     mapping=json.loads(os.environ.get("MARKETING_WORKSPACE_TOKENS","{}"))
     for name, token in mapping.items():
@@ -36,7 +50,8 @@ def connect(path):
     return db
 
 class Job(BaseModel):
-    run: int = Field(gt=0)
+    run: int | None = Field(default=None,gt=0)
+    seed: str | None = Field(default=None,max_length=2048)
     competitors: list[int] = Field(default_factory=list,max_length=5)
     profile: dict
     queries: list[str] = Field(default_factory=list,max_length=20)
@@ -56,6 +71,12 @@ def jobs(path=Depends(workspace)):
 def enqueue(job:Job,path=Depends(workspace)):
     try:
         validate_profile(job.profile)
+        if (job.run is None)==(job.seed is None):
+            raise ValueError('Choose exactly one run or seed')
+        if job.seed:
+            validate(job.seed)
+            if job.seed not in json.loads(os.getenv('MARKETING_ALLOWED_SEEDS','[]')):
+                raise ValueError('Seed not approved by operator')
     except ValueError as e:
         raise HTTPException(422,str(e))
     with closing(connect(path)) as db,db:
@@ -64,7 +85,7 @@ def enqueue(job:Job,path=Depends(workspace)):
             ids={r[0] for r in db.execute("SELECT id FROM runs")}
         except sqlite3.OperationalError:
             ids=set()
-        if not {job.run,*job.competitors}<=ids:
+        if not ({*job.competitors}|({job.run} if job.run else set()))<=ids:
             raise HTTPException(404,"Crawl run not found in workspace")
         now=time.time()
         if db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]>=100:
@@ -90,10 +111,10 @@ class Review(BaseModel):
     decision: str
 
 @app.post("/approvals/{key}")
-def review(key:str,body:Review,path=Depends(workspace)):
+def review(key:str,body:Review,request:Request,path=Depends(workspace)):
     from .approvals import decide
     try:
-        decide(path,key,body.decision,"workspace-token")
+        decide(path,key,body.decision,getattr(request.state,"reviewer","workspace-token"))
     except (ValueError,sqlite3.OperationalError):
         raise HTTPException(409,"Invalid review")
     return {"recorded":True,"execution_enabled":False}
