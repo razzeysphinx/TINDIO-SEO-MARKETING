@@ -6,7 +6,8 @@ from pathlib import Path
 from contextlib import closing
 from .api import connect
 from .storage import load_run, save_run
-from .crawler import crawl
+from .deadline import bounded_crawl as crawl
+from .usage import BudgetProvider
 from .agent_runtime import collaborate
 from .providers import provider_from_env, DisabledProvider
 from .memory import remember, recall
@@ -21,7 +22,7 @@ def tick(path):
             if name not in cols:
                 db.execute('ALTER TABLE jobs ADD COLUMN '+name+' '+kind)
         now=time.time()
-        db.execute("UPDATE jobs SET status='failed' WHERE status='running' AND lease<=? AND attempts>=3",(now,))
+        db.execute("UPDATE jobs SET status='failed' WHERE status='running' AND (lease IS NULL OR lease<=?) AND attempts>=3",(now,))
         db.execute("UPDATE jobs SET status='queued' WHERE status='running' AND lease<=? AND attempts<3",(now,))
         row=db.execute("SELECT * FROM jobs WHERE status='queued' AND due<=? ORDER BY due,id LIMIT 1",(time.time(),)).fetchone()
         if row is None:
@@ -50,6 +51,7 @@ def tick(path):
                     prior=recall(path,"collaboration",limit=1)
                 except __import__("sqlite3").OperationalError:
                     prior=[]
+                provider=BudgetProvider(path,provider,int(os.getenv("MARKETING_DAILY_AI_CALLS","20")))
                 result["agent_drafts"]=collaborate({"recommendations":result["recommendations"][:10],"prior_unverified":prior},provider,max_calls=3)
                 remember(path,"collaboration",str(key),result["agent_drafts"])
             status="completed"
