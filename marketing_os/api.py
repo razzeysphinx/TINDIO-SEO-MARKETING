@@ -9,6 +9,7 @@ from contextlib import closing
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.security import HTTPBearer, HTTPBasic
 from .identity import authenticate
+from .sessions import login,resolve,revoke
 from .crawler import validate
 from fastapi import Request
 from pydantic import BaseModel, Field
@@ -22,10 +23,11 @@ def workspace(request:Request, credentials=Depends(auth), individual=Depends(bas
     identity_db=os.getenv('MARKETING_IDENTITY_DB')
     if identity_db:
         permission='read' if request.method=='GET' else ('review' if request.url.path.startswith('/approvals/') else 'enqueue')
-        name=authenticate(identity_db,individual.username,individual.password,permission) if individual else None
+        session=resolve(identity_db,credentials.credentials,permission) if credentials else None
+        name=session[1] if session else (authenticate(identity_db,individual.username,individual.password,permission) if individual else None)
         if not name:
             raise HTTPException(401,'Invalid credentials or permission')
-        request.state.reviewer=individual.username
+        request.state.reviewer=session[0] if session else individual.username
         return Path(os.environ.get('MARKETING_DATA_DIR','data'))/(name+'.sqlite3')
     if credentials is None:
         raise HTTPException(401,'Credentials required')
@@ -80,6 +82,7 @@ def enqueue(job:Job,path=Depends(workspace)):
     except ValueError as e:
         raise HTTPException(422,str(e))
     with closing(connect(path)) as db,db:
+        db.execute('BEGIN IMMEDIATE')
         # Only existing workspace-local crawl runs may be referenced.
         try:
             ids={r[0] for r in db.execute("SELECT id FROM runs")}
@@ -118,3 +121,34 @@ def review(key:str,body:Review,request:Request,path=Depends(workspace)):
     except (ValueError,sqlite3.OperationalError):
         raise HTTPException(409,"Invalid review")
     return {"recorded":True,"execution_enabled":False}
+
+class Login(BaseModel):
+    username: str = Field(max_length=128)
+    password: str = Field(max_length=1024)
+
+@app.post("/sessions")
+def create_session(body:Login,request:Request):
+    path=os.getenv("MARKETING_IDENTITY_DB")
+    if not path:
+        raise HTTPException(404,"Individual sessions disabled")
+    token,status=login(path,body.username,body.password,request.client.host if request.client else "unknown")
+    if not token:
+        raise HTTPException(status,"Login rejected")
+    return {"token":token,"expires_in":3600}
+
+@app.delete("/sessions")
+def end_session(credentials=Depends(auth)):
+    path=os.getenv("MARKETING_IDENTITY_DB")
+    if not path or not credentials:
+        raise HTTPException(401,"Session required")
+    revoke(path,credentials.credentials)
+    return {"revoked":True}
+
+@app.post("/jobs/{key}/cancel")
+def cancel_job(key:int,path=Depends(workspace)):
+    with closing(connect(path)) as db,db:
+        changed=db.execute("UPDATE jobs SET status='cancelled',interval_seconds=NULL WHERE id=? AND status='queued'",(key,))
+        if not changed.rowcount:
+            raise HTTPException(409,"Only queued jobs can be cancelled")
+        db.execute("INSERT INTO activity(job_id,event,created) VALUES (?,?,?)",(key,"cancelled",time.time()))
+    return {"cancelled":True}
