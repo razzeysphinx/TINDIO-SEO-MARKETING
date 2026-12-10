@@ -24,11 +24,15 @@ def workspace(request:Request, credentials=Depends(auth), individual=Depends(bas
     if identity_db:
         permission='read' if request.method=='GET' else ('review' if request.url.path.startswith('/approvals/') else 'enqueue')
         session=resolve(identity_db,credentials.credentials,permission) if credentials else None
-        name=session[1] if session else (authenticate(identity_db,individual.username,individual.password,permission) if individual else None)
+        name=session[1] if session else (authenticate(identity_db,individual.username,individual.password,permission) if individual and os.getenv('MARKETING_ALLOW_BASIC')=='1' else None)
         if not name:
             raise HTTPException(401,'Invalid credentials or permission')
         request.state.reviewer=session[0] if session else individual.username
-        return Path(os.environ.get('MARKETING_DATA_DIR','data'))/(name+'.sqlite3')
+        root=Path(os.environ.get('MARKETING_DATA_DIR','data'))
+        root.mkdir(parents=True,exist_ok=True)
+        if not name.isascii() or not name.replace('-','').isalnum():
+            raise HTTPException(403,'Invalid workspace')
+        return root/(name+'.sqlite3')
     if credentials is None:
         raise HTTPException(401,'Credentials required')
     # Provision tokens out of band; one token maps to exactly one workspace.
@@ -147,8 +151,8 @@ def end_session(credentials=Depends(auth)):
 @app.post("/jobs/{key}/cancel")
 def cancel_job(key:int,path=Depends(workspace)):
     with closing(connect(path)) as db,db:
-        changed=db.execute("UPDATE jobs SET status='cancelled',interval_seconds=NULL WHERE id=? AND status='queued'",(key,))
+        changed=db.execute("UPDATE jobs SET status='cancelled',interval_seconds=NULL,owner=NULL,lease=NULL WHERE id=? AND status IN ('queued','running')",(key,))
         if not changed.rowcount:
-            raise HTTPException(409,"Only queued jobs can be cancelled")
+            raise HTTPException(409,"Job cannot be cancelled")
         db.execute("INSERT INTO activity(job_id,event,created) VALUES (?,?,?)",(key,"cancelled",time.time()))
     return {"cancelled":True}
