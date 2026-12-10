@@ -3,11 +3,19 @@ services:
     build: .
     environment:
       MARKETING_WORKSPACE_TOKENS: ${MARKETING_WORKSPACE_TOKENS:?Set workspace tokens}
+      MARKETING_ALLOWED_SEEDS: ${MARKETING_ALLOWED_SEEDS:-[]}
+      MARKETING_IDENTITY_DB: ${MARKETING_IDENTITY_DB:-}
     volumes: [data:/data]
     ports: ['127.0.0.1:8000:8000']
   worker:
     build: .
     command: [python, -m, marketing_os.queue_worker]
+    environment:
+      MARKETING_WORKSPACE_TOKENS: ${MARKETING_WORKSPACE_TOKENS:?Set workspace tokens}
+      MARKETING_ALLOWED_SEEDS: ${MARKETING_ALLOWED_SEEDS:-[]}
+      MARKETING_AI_PROVIDER: ${MARKETING_AI_PROVIDER:-disabled}
+      MARKETING_AI_MODEL: ${MARKETING_AI_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes: [data:/data]
   dashboard:
     build: ./dashboard
